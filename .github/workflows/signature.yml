@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
     paths:
-      - EZZ-Signature-preview-source.zip
+      - EZZ-Signature-v0.3-source.zip
       - .github/workflows/signature.yml
 
 permissions:
@@ -34,15 +34,15 @@ jobs:
 
       - name: Build EZZ Signature
         run: |
-          unzip -q EZZ-Signature-preview-source.zip -d signature
+          unzip -q EZZ-Signature-v0.3-source.zip -d signature
           cd signature
           gradle --no-daemon :app:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ../EZZ-Signature-v0.2.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../EZZ-Signature-v0.3.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: EZZ-Signature-APK
-          path: EZZ-Signature-v0.2.apk
+          path: EZZ-Signature-v0.3.apk
 
   release:
     needs: build
@@ -58,4 +58,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "signature-v0.2-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" EZZ-Signature-v0.2.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EZZ Signature v0.2 Preview" --notes "Independent scene preview for stationary testing." --prerelease
+          gh release create "signature-v0.3-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" EZZ-Signature-v0.3.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EZZ Signature v0.3 Preview" --notes "Independent scene preview for stationary testing." --prerelease
