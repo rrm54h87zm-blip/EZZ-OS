@@ -1,0 +1,129 @@
+name: Build EZZ OS v2
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - EZZ-OS-v2.0-source.zip
+      - .github/workflows/ezz-os-v2.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract and verify source
+        run: |
+          unzip -t EZZ-OS-v2.0-source.zip
+          unzip -q EZZ-OS-v2.0-source.zip -d ezz
+          cd ezz
+          test "$(find app/src/main/assets/scenes -name 'scene_*.png' | wc -l)" -eq 6
+          test "$(find app/src/main/assets/scenes -name 'plate_*.png' | wc -l)" -eq 6
+          sha256sum -c ARTWORK.sha256
+          node --check app/src/main/assets/ui.js
+          node --check app/src/main/assets/scene.js
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Test interface at two screen sizes
+        working-directory: ezz
+        run: |
+          npm install --no-save playwright@1.48.2
+          export CHROME_BIN="$(command -v google-chrome || true)"
+          if [ -z "$CHROME_BIN" ]; then npx playwright install --with-deps chromium; fi
+          python3 -m http.server 8764 --bind 127.0.0.1 --directory app/src/main/assets >/tmp/ezz-ui-http.log 2>&1 &
+          SERVER=$!
+          trap 'kill $SERVER || true' EXIT
+          for i in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:8764/index.html >/dev/null; then break; fi
+            sleep 1
+          done
+          node tests/ui-smoke.cjs
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Android APK
+        run: |
+          cd ezz
+          gradle --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../EZZ-OS-v2.0.apk
+
+      - name: Verify APK manifest and signature
+        run: |
+          unzip -t EZZ-OS-v2.0.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs EZZ-OS-v2.0.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging EZZ-OS-v2.0.apk > apk-info.txt
+          cat apk-info.txt
+          grep -F "package: name='org.ezz.cockpit.v2' versionCode='200' versionName='2.0'" apk-info.txt
+          sha256sum EZZ-OS-v2.0.apk > EZZ-OS-v2.0.apk.sha256
+
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install and open APK in Android 13
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          profile: pixel_4
+          disable-animations: true
+          script: bash ezz/smoke-test.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EZZ-OS-v2-APK
+          path: |
+            EZZ-OS-v2.0.apk
+            EZZ-OS-v2.0.apk.sha256
+            apk-info.txt
+            EZZ-OS-v2.0-emulator.png
+            ezz-ui.xml
+            ezz/tests/home-*.png
+            ezz/tests/edit-*.png
+            ezz/tests/jeddah-*.png
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: EZZ-OS-v2-APK
+          path: output
+
+      - name: Publish tested debug APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="$(find output -name EZZ-OS-v2.0.apk -print -quit)"
+          test -n "$APK"
+          cd "$(dirname "$APK")"
+          sha256sum -c EZZ-OS-v2.0.apk.sha256
+          gh release create "ezz-os-v2.0-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" EZZ-OS-v2.0.apk EZZ-OS-v2.0.apk.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EZZ OS 2.0" --notes "Parked evaluation. Browser UI checks, APK verification and Android 13 emulator smoke test passed. Actual head-unit compatibility and live routing still require parked validation." --prerelease
