@@ -1,0 +1,56 @@
+name: Build EZZ APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - EZZ-source.zip
+      - .github/workflows/build.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build EZZ
+        run: |
+          unzip -q EZZ-source.zip -d ezz
+          sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+          cd ezz
+          gradle --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../EZZ-v0.1-alpha.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EZZ-APK
+          path: EZZ-v0.1-alpha.apk
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: EZZ-APK
+
+      - name: Publish EZZ APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v0.1-alpha-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" EZZ-v0.1-alpha.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EZZ v0.1 Alpha" --notes "Experimental debug APK" --prerelease
