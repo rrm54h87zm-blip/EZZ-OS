@@ -1,0 +1,61 @@
+name: Build EZZ Signature
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - EZZ-Signature-preview-source.zip
+      - .github/workflows/signature.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build EZZ Signature
+        run: |
+          unzip -q EZZ-Signature-preview-source.zip -d signature
+          cd signature
+          gradle --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../EZZ-Signature-v0.2.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EZZ-Signature-APK
+          path: EZZ-Signature-v0.2.apk
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: EZZ-Signature-APK
+
+      - name: Publish Signature APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "signature-v0.2-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" EZZ-Signature-v0.2.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EZZ Signature v0.2 Preview" --notes "Independent scene preview for stationary testing." --prerelease
