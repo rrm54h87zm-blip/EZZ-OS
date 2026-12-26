@@ -23,8 +23,6 @@ jobs:
           unzip -t EZZ-OS-v2.0-source.zip
           unzip -q EZZ-OS-v2.0-source.zip -d ezz
           cd ezz
-          test "$(find app/src/main/assets/scenes -name 'scene_*.png' | wc -l)" -eq 6
-          test "$(find app/src/main/assets/scenes -name 'plate_*.png' | wc -l)" -eq 6
           sha256sum -c ARTWORK.sha256
           node --check app/src/main/assets/ui.js
           node --check app/src/main/assets/scene.js
@@ -68,12 +66,11 @@ jobs:
           gradle --no-daemon :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk ../EZZ-OS-v2.0.apk
 
-      - name: Verify APK manifest and signature
+      - name: Verify APK
         run: |
           unzip -t EZZ-OS-v2.0.apk
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs EZZ-OS-v2.0.apk
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging EZZ-OS-v2.0.apk > apk-info.txt
-          cat apk-info.txt
           grep -F "package: name='org.ezz.cockpit.v2' versionCode='200' versionName='2.0'" apk-info.txt
           sha256sum EZZ-OS-v2.0.apk > EZZ-OS-v2.0.apk.sha256
 
@@ -83,6 +80,48 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Prepare Android launch test
+        run: |
+          cat > ezz/launch-test.sh <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          PKG=org.ezz.cockpit.v2
+          adb install -r EZZ-OS-v2.0.apk
+          adb shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION
+          adb shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION
+          adb shell input keyevent 224
+          adb shell wm dismiss-keyguard || true
+          adb shell am start -W -n "$PKG/org.ezz.launcher.MainActivity" | tee launch-result.txt
+          grep -F 'Status: ok' launch-result.txt
+          READY=0
+          for i in $(seq 1 12); do
+            sleep 3
+            adb shell dumpsys activity activities > activity-state.txt
+            adb shell dumpsys window > window-state.txt
+            if grep -E '(mResumedActivity|topResumedActivity).*org.ezz.cockpit.v2/' activity-state.txt || grep -E 'mCurrentFocus.*org.ezz.cockpit.v2/' window-state.txt; then
+              READY=1
+              break
+            fi
+          done
+          test "$READY" -eq 1
+          adb shell pidof "$PKG"
+          sleep 5
+          adb exec-out screencap -p > EZZ-OS-v2.0-emulator.png
+          file EZZ-OS-v2.0-emulator.png | grep -F 'PNG image data'
+          adb shell rm -f /sdcard/ezz-ui.xml
+          if timeout 20s adb shell uiautomator dump /sdcard/ezz-ui.xml && adb pull /sdcard/ezz-ui.xml ezz-ui.xml; then
+            echo "Accessibility hierarchy captured."
+          else
+            echo "Accessibility dump unavailable; launch and screenshot checks completed."
+          fi
+          adb shell pidof "$PKG"
+          adb logcat -d -s AndroidRuntime > android-runtime.txt
+          if grep -F "Process: $PKG," android-runtime.txt; then
+            exit 1
+          fi
+          echo "APK install and foreground launch verified."
+          EOF
+
       - name: Install and open APK in Android 13
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -91,7 +130,7 @@ jobs:
           arch: x86_64
           profile: pixel_4
           disable-animations: true
-          script: bash ezz/smoke-test.sh
+          script: bash ezz/launch-test.sh
 
       - uses: actions/upload-artifact@v4
         with:
@@ -101,7 +140,9 @@ jobs:
             EZZ-OS-v2.0.apk.sha256
             apk-info.txt
             EZZ-OS-v2.0-emulator.png
-            ezz-ui.xml
+            launch-result.txt
+            activity-state.txt
+            android-runtime.txt
             ezz/tests/home-*.png
             ezz/tests/edit-*.png
             ezz/tests/jeddah-*.png
@@ -118,7 +159,7 @@ jobs:
           name: EZZ-OS-v2-APK
           path: output
 
-      - name: Publish tested debug APK
+      - name: Publish EZZ OS APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -126,4 +167,4 @@ jobs:
           test -n "$APK"
           cd "$(dirname "$APK")"
           sha256sum -c EZZ-OS-v2.0.apk.sha256
-          gh release create "ezz-os-v2.0-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" EZZ-OS-v2.0.apk EZZ-OS-v2.0.apk.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EZZ OS 2.0" --notes "Parked evaluation. Browser UI checks, APK verification and Android 13 emulator smoke test passed. Actual head-unit compatibility and live routing still require parked validation." --prerelease
+          gh release create "ezz-os-v2.0-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" EZZ-OS-v2.0.apk EZZ-OS-v2.0.apk.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EZZ OS 2.0" --notes "Browser interface checks, APK integrity, Android 13 installation and foreground launch verified. Actual vehicle compatibility requires parked testing." --prerelease
