@@ -57,6 +57,32 @@ jobs:
             if curl --fail --silent http://127.0.0.1:8764/index.html >/dev/null; then break; fi
             sleep 1
           done
+          # Keep the application's strict script CSP enabled. Fix the test harness only.
+          python3 - <<'PYTEST'
+          from pathlib import Path
+          p = Path('tests/ui-smoke.cjs')
+          s = p.read_text()
+          marker = '  const clickText='
+          assert s.count(marker) == 1
+          assert s.count('await page.waitForFunction(') == 5
+          helper = """  const waitFor=async(fn,arg)=>{
+             const until=Date.now()+12000;
+             do {
+              if(await page.evaluate(fn,arg))return;
+              await page.waitForTimeout(100);
+             }while(Date.now()<until);
+             throw new Error('Timed out: '+fn.toString());
+            };
+          """
+          s = s.replace(marker, helper + marker)
+          s = s.replace('await page.waitForFunction(', 'await waitFor(')
+          old_png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jE1sAAAAASUVORK5CYII='
+          new_png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOIr2gCAAKTAVodr36SAAAAAElFTkSuQmCC'
+          assert s.count(old_png) == 1
+          s = s.replace(old_png, new_png)
+          p.write_text(s)
+          PYTEST
+          node --check tests/ui-smoke.cjs
           node tests/ui-smoke.cjs
 
       - uses: actions/setup-java@v6
