@@ -1,0 +1,148 @@
+name: Build EZZ OS v3
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - EZZ-OS-v3.0-source.zip
+      - EZZ-OS-v3.0-update.zip
+      - .github/workflows/ezz-os-v3.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Extract and verify original artwork and UI logic
+        run: |
+          if [ -f EZZ-OS-v3.0-update.zip ]; then
+            # Reuse the approved lossless artwork uploaded with v2.0.
+            unzip -t EZZ-OS-v2.0-source.zip
+            unzip -q EZZ-OS-v2.0-source.zip -d ezz
+            unzip -t EZZ-OS-v3.0-update.zip
+            unzip -q -o EZZ-OS-v3.0-update.zip -d ezz
+            rm -f ezz/app/src/main/assets/scenes/plate_*.png ezz/tests/composite-*.png
+          else
+            unzip -t EZZ-OS-v3.0-source.zip
+            unzip -q EZZ-OS-v3.0-source.zip -d ezz
+          fi
+          cd ezz
+          sha256sum -c ARTWORK.sha256
+          test "$(find app/src/main/assets/scenes -name 'scene_*.png' | wc -l)" -eq 6
+          test "$(find app/src/main/assets/scenes -name 'plate_*.png' | wc -l)" -eq 0
+          node --check app/src/main/assets/scene.js
+          node --check app/src/main/assets/ui.js
+          node tests/logic-check.cjs
+
+      - name: Test dashboard and controls at three screen sizes
+        working-directory: ezz
+        run: |
+          npm install --no-save playwright@1.48.2
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium || true)"
+          if [ -z "$CHROME_BIN" ]; then npx playwright install --with-deps chromium; fi
+          python3 -m http.server 8764 --bind 127.0.0.1 --directory app/src/main/assets >/tmp/ezz-ui-http.log 2>&1 &
+          SERVER=$!
+          trap 'kill $SERVER || true' EXIT
+          for i in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:8764/index.html >/dev/null; then break; fi
+            sleep 1
+          done
+          node tests/ui-smoke.cjs
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Android APK
+        run: |
+          cd ezz
+          gradle --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../EZZ-OS-v3.0.apk
+
+      - name: Verify APK packaging and signature
+        run: |
+          unzip -t EZZ-OS-v3.0.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs EZZ-OS-v3.0.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging EZZ-OS-v3.0.apk | tee apk-info.txt
+          grep -F "package: name='org.ezz.cockpit.v3' versionCode='300' versionName='3.0'" apk-info.txt
+          sha256sum EZZ-OS-v3.0.apk > EZZ-OS-v3.0.apk.sha256
+
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install and open APK in Android 13
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          profile: pixel_4
+          disable-animations: true
+          script: bash ezz/smoke-test.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EZZ-OS-v3-verified
+          path: |
+            EZZ-OS-v3.0.apk
+            EZZ-OS-v3.0.apk.sha256
+            apk-info.txt
+            EZZ-OS-v3.0-emulator.png
+          if-no-files-found: error
+
+      - name: Save UI and diagnosis screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EZZ-OS-v3-diagnostics
+          path: |
+            ezz/tests/home-*.png
+            ezz/tests/edit-*.png
+            ezz/tests/jeddah-*.png
+            *-state.txt
+            ui-ready.txt
+            launch-result.txt
+            *-runtime.txt
+          if-no-files-found: ignore
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: EZZ-OS-v3-verified
+          path: output
+
+      - name: Publish verified APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd output
+          sha256sum -c EZZ-OS-v3.0.apk.sha256
+          gh release create "ezz-os-v3.0-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" EZZ-OS-v3.0.apk EZZ-OS-v3.0.apk.sha256 EZZ-OS-v3.0-emulator.png --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EZZ OS 3.0" --notes "Original stationary vehicle scenes, transparent embedded OSM map, external map destination handoff, editable presets, control center, local vehicle records and optional manual weather. Browser, package and Android 13 foreground-render checks passed; evaluate real device compatibility while parked." --prerelease
